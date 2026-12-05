@@ -95,6 +95,17 @@ pub fn package_name(title: &str) -> String {
     if name.is_empty() { "title".to_owned() } else { name.to_owned() }
 }
 
+/// a path as a TOML basic string's contents: canonicalize on windows gives \\?\C:\..., whose backslashes TOML takes
+/// for escapes, so the prefix goes (cargo wants a plain drive path) and the rest gets escaped
+fn toml_path(path: &Path) -> String {
+    let text = path.display().to_string();
+    let text = match text.strip_prefix(r"\\?\") {
+        Some(rest) if !rest.starts_with(r"UNC\") => rest.to_owned(),
+        _ => text,
+    };
+    text.replace('\\', r"\\").replace('"', "\\\"")
+}
+
 /// writes a cargo project at dir whose program runs the title, w/ the built code left in dir/code/librecomp.a
 /// zakuro is a checkout to build against instead of the github one
 pub fn write_project(dir: &Path, name: &str, title: &str, program_id: u64, zakuro: Option<&Path>) -> Result<(), String> {
@@ -102,7 +113,7 @@ pub fn write_project(dir: &Path, name: &str, title: &str, program_id: u64, zakur
         Some(path) => {
             let path = std::fs::canonicalize(path).map_err(|e| format!("could not find {}, {e}", path.display()))?;
             let krate = if path.join("crates/zakuro/Cargo.toml").exists() { path.join("crates/zakuro") } else { path };
-            format!("{{ path = \"{}\" }}", krate.display())
+            format!("{{ path = \"{}\" }}", toml_path(&krate))
         }
         None => format!("{{ git = \"{ZAKURO}\" }}"),
     };
@@ -127,5 +138,12 @@ mod tests {
         assert_eq!(package_name("sango-2"), "sango-2");
         assert_eq!(package_name("My Game!"), "my-game");
         assert_eq!(package_name("***"), "title");
+    }
+
+    #[test]
+    fn paths_fit_in_a_toml_string() {
+        assert_eq!(toml_path(Path::new(r"\\?\H:\Some Dir\zakuro")), r"H:\\Some Dir\\zakuro");
+        assert_eq!(toml_path(Path::new(r"\\?\UNC\server\share")), r"\\\\?\\UNC\\server\\share");
+        assert_eq!(toml_path(Path::new("/home/a\"b/zakuro")), "/home/a\\\"b/zakuro");
     }
 }
