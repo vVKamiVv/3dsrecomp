@@ -29,6 +29,11 @@ Then pass the file, or a directory of them, to `build` or `port`:
 3dsrecomp build <rom> <dir> --overrides overrides/
 ```
 
+Headers (`.h`) in that directory go along with the files, for code they
+share. A build reuses the object of a file that came out the same as last
+time, so changing one override recompiles only its file; adding or removing
+one changes the list of functions every file includes, and recompiles all.
+
 The files are compiled with the generated code, so everything in
 [`recomp.h`](../abi/recomp.h) is available: the context, the memory
 helpers such as `mem_read32` and `mem_write32`, and the `CALL`,

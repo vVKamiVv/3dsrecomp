@@ -188,6 +188,16 @@ pub fn objects(
     let mut order: Vec<usize> = (0..sources.len()).collect();
     order.sort_by_key(|&i| std::cmp::Reverse(needs[i]));
 
+    // an object newer than its source and every header was built from the same C, flags changing aside
+    let modified = |path: &Path| std::fs::metadata(path).and_then(|m| m.modified()).ok();
+    let folders = [dir.to_owned(), dir.join("hand")];
+    let headers = folders.iter().flat_map(std::fs::read_dir).flatten().flatten().map(|entry| entry.path());
+    let headers = headers.filter(|path| path.extension().is_some_and(|e| e == "h")).filter_map(|path| modified(&path)).max();
+    let fresh = |path: &Path| {
+        let built = modified(&path.with_extension("o"));
+        built.is_some_and(|built| modified(path).is_some_and(|c| c <= built) && headers.is_none_or(|h| h <= built))
+    };
+
     // next in order to start, plus memory and compilers in use
     let state = Mutex::new((0usize, 0u64, 0usize));
     let freed = Condvar::new();
@@ -215,6 +225,16 @@ pub fn objects(
                 let Some(index) = index else { break };
                 let source = &sources[index];
                 let path = dir.join(source);
+                if fresh(&path) {
+                    if !progress(done.fetch_add(1, Ordering::Relaxed) + 1, sources.len()) {
+                        stopped.store(true, Ordering::Relaxed);
+                    }
+                    let mut state = state.lock().unwrap();
+                    state.1 -= needs[index];
+                    state.2 -= 1;
+                    freed.notify_all();
+                    continue;
+                }
                 let mut command = compiler.command();
                 if background {
                     lower(&mut command);
@@ -336,6 +356,26 @@ mod tests {
         let library = dir.join(if cfg!(windows) { "many.dll" } else { "libmany.so" });
         compile(&compiler, &dir, &sources, &library, &|_, _| true, false).unwrap();
         assert!(library.exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// a second build compiles only what changed since the first
+    #[test]
+    fn objects_newer_than_their_source_are_reused() {
+        let Some(compiler) = Compiler::find() else { return };
+        let dir = std::env::temp_dir().join(format!("3dsrecomp reuse {}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let sources = vec!["a.c".to_owned(), "b.c".to_owned()];
+        std::fs::write(dir.join("a.c"), "int a(void) { return 1; }\n").unwrap();
+        std::fs::write(dir.join("b.c"), "int b(void) { return 2; }\n").unwrap();
+        objects(&compiler, &dir, &sources, &|_, _| true, false).unwrap();
+        let built = |name: &str| std::fs::metadata(dir.join(name)).unwrap().modified().unwrap();
+        let (a, b) = (built("a.o"), built("b.o"));
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        std::fs::write(dir.join("b.c"), "int b(void) { return 3; }\n").unwrap();
+        objects(&compiler, &dir, &sources, &|_, _| true, false).unwrap();
+        assert_eq!(built("a.o"), a);
+        assert!(built("b.o") > b);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

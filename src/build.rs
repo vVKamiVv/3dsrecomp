@@ -113,7 +113,11 @@ pub fn generate(
         .collect();
     let generated = codegen::generate(&units, &replaced);
 
+    // a file that comes out the same keeps its time, so its object from the last build is reused
     let write = |path: &Path, contents: &[u8]| {
+        if std::fs::read(path).is_ok_and(|old| old == contents) {
+            return Ok(());
+        }
         std::fs::write(path, contents).map_err(|error| format!("could not write {}, {error}", path.display()))
     };
     let folder = if files.is_empty() { dir.clone() } else { dir.join("hand") };
@@ -126,6 +130,14 @@ pub fn generate(
         let name = format!("hand/{}", file.path.file_name().unwrap_or_default().to_string_lossy());
         write(&dir.join(&name), file.source.as_bytes())?;
         sources.push(name);
+    }
+    // headers beside the overrides go with them, for what they share
+    if let Some(path) = overrides.filter(|path| path.is_dir()) {
+        let entries = std::fs::read_dir(path).map_err(|e| format!("could not read {}, {e}", path.display()))?;
+        for header in entries.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "h")) {
+            let contents = std::fs::read(&header).map_err(|e| format!("could not read {}, {e}", header.display()))?;
+            write(&folder.join(header.file_name().unwrap_or_default()), &contents)?;
+        }
     }
     if let Some(source) = &native_source {
         write(&dir.join("natives.c"), source.as_bytes())?;
